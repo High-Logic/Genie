@@ -27,7 +27,7 @@ class GENIE:
         text = '。' + text  # 防止漏第一句。
         text_seq, text_bert = get_phones_and_bert(text, language=language)
 
-        semantic_tokens: np.ndarray = self.t2s_cpu(
+        semantic_tokens: Optional[np.ndarray] = self.t2s_cpu(
             ref_seq=prompt_audio.phonemes_seq,
             ref_bert=prompt_audio.text_bert,
             text_seq=text_seq,
@@ -37,11 +37,16 @@ class GENIE:
             first_stage_decoder=first_stage_decoder,
             stage_decoder=stage_decoder,
         )
+        if semantic_tokens is None:
+            return None
 
         eos_indices = np.where(semantic_tokens >= 1024)  # 剔除不合法的元素，例如 EOS Token。
         if len(eos_indices[0]) > 0:
             first_eos_index = eos_indices[-1][0]
             semantic_tokens = semantic_tokens[..., :first_eos_index]
+
+        if semantic_tokens.shape[-1] == 0:
+            return None
 
         if prompt_encoder is None:
             return vocoder.run(None, {
@@ -85,14 +90,14 @@ class GENIE:
         )
 
         # First Stage Decoder
+        prefix_len: int = prompts.shape[1]
         y, y_emb, *present_key_values = first_stage_decoder.run(
             None, {"x": x, "prompts": prompts}
         )
 
         # Stage Decoder
         input_names: List[str] = [inp.name for inp in stage_decoder.get_inputs()]
-        idx: int = 0
-        for idx in range(0, 500):
+        for _ in range(0, 500):
             if self.stop_event.is_set():
                 return None
             input_feed = {
@@ -103,10 +108,10 @@ class GENIE:
             y, y_emb, stop_condition_tensor, *present_key_values = outputs
 
             if stop_condition_tensor:
+                y = y[:, :-1]
                 break
 
-        y[0, -1] = 0
-        return np.expand_dims(y[:, -idx:], axis=0)
+        return np.expand_dims(y[:, prefix_len:], axis=0)
 
 
 tts_client: GENIE = GENIE()
